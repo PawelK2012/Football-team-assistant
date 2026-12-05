@@ -2,6 +2,7 @@
 
 Run `make web` to start both [chat](http://127.0.0.1:8001/chat) and the
 [admin panel](http://127.0.0.1:8002/admin). Press Ctrl+C to stop both.
+Use `make web LOG_LEVEL=debug` to set the Uvicorn log level for both servers.
 
 ## Browser chat
 
@@ -15,88 +16,157 @@ make webapp
 The web chat starts the agent's MCP connection during startup. Open the chat on
 the same computer. [Football Agent Web Chat](http://127.0.0.1:8001/chat)
 
-## High level architecture 
+## High level architecture
 
+`make web` launches two local FastAPI apps in separate Uvicorn processes. The
+chat runs on port `8001` and the admin panel runs on port `8002`. Both use the
+same PostgreSQL database.
 
-`````
-Coach
-  ↓
-Qwen (Ollama)
-  ↓
-MCP Client
-  ↓
-MCP Server
-  ↓
-Match Service
-  ↓
-Repositories + Optimizer
-  ↓
-PostgreSQL
-`````
+```
+Browser chat ─┐
+              ├──> FootballAgent <──> Ollama (qwen3:8b)
+MCP CLI ──────┘          │
+                         │ MCP over stdio
+                         ▼
+                     MCP server ───────> Match service ──> Squad optimizer
+                         │                       │
+                         ▼                       │
+PostgreSQL <──────── Repositories <──────────────┘
+                         ▲
+                         │
+Admin panel ───────> Admin service
+```
+
+Browser chat and the `make agent` CLI share `FootballAgent`. The chat keeps
+conversation history and the selected fixture in memory. The agent uses Ollama
+to interpret requests, resolves fixture references, and validates tool
+arguments before sending calls to the MCP server subprocess. The server reads
+fixtures and availability through the repositories and delegates squad
+generation to the match service. That service loads the fixture, available
+players, and goalkeeper history, then passes the players and history to the
+optimizer to build two balanced squads.
+
+The admin panel manages players, fixtures, and availability through its own
+service. It can run independently of chat, Ollama, and MCP.
+
+The repository also includes a separate FastAPI REST API for fixtures,
+availability, and squad generation, and a CLI (`make run`) that calls Python
+tools directly. Both reuse the football repositories and match service.
+
 ## AI Agent flow
-Needs update
 
-`````
-Coach
+At startup, browser chat and `make agent` discover the MCP tools. When
+`FootballAgent` calls Qwen through Ollama, it sends the tool schemas,
+conversation history, and the selected fixture ID if one is available.
+
+```
+Coach: Create balanced squads for the Raheny match
   │
   ▼
-Qwen (LLM)
-  │
-  ├─► get_fixtures()
-  │        │
-  │        ▼
-  │    PostgreSQL
-  │
-  │    resolves Raheny → 4
-  │
-  └─► create_match_squads(4)
-           │
-           ├─► get_fixture(4)
-           │
-           ├─► get_available_players(4)
-           │
-           ├─► get_goalkeeper_history()
-           │
-           ▼
-       squad_optimizer
-           │
-           ▼
-         result
-           │
-           ▼
-          Qwen
-           │
-           ▼
-    natural-language answer
-`````
+FootballAgent
+  ├─► Call MCP fixtures() and resolve Raheny to a fixture ID in Python
+  ├─► Ask Qwen with the selected fixture and MCP tool schemas
+  ├─► Set fixture_id in Python and validate the tool arguments
+  ├─► Call MCP generate_match_squads(fixture_id)
+  │     └─► Match service reads the fixture, players, and goalkeeper history
+  │           └─► Squad optimizer builds two balanced squads
+  └─► Validate and format the squads in Python → Coach
+```
+
+For availability and squad requests it recognizes, the agent looks up fixtures
+before calling Qwen. It resolves the fixture by ID or opponent, or reuses the
+selected fixture for a follow-up such as “Create squads for that game.” Browser
+chat asks for clarification if there is no fixture to use or several match.
+
+Availability follows the same path through `available_players(fixture_id)`.
+If Qwen returns no tool calls on a recognized request, the agent calls the
+appropriate tool itself. Python formats the player list or squads directly
+from the tool result. For other requests, Qwen can use MCP results such as the
+fixture list to write a reply or request another tool call. The loop allows up
+to 10 model calls per turn.
 
 ## Structure
 
-`````
-src/football_team_assistant/
-├── mcp_agent.py          # CLI entry point
-├── football_agent.py     # Agent orchestration
-├── mcp_client.py         # Existing tool conversion
-├── formatters.py         # Existing formatting and validation
-├── mcp_server/
-│   └── server.py
-└── ...
-
-tests/
-├── test_formatters.py
-├── test_squad_validation.py
-├── test_mcp_agent.py
-└── test_football_agent.py
-`````
+```
+.
+├── src/football_team_assistant/
+│   ├── web.py                    # Starts chat and admin for make web
+│   ├── web_chat/
+│   │   ├── app.py                # Chat pages and HTTP endpoints
+│   │   └── conversations.py      # In-memory conversations and turn handling
+│   ├── web_admin/
+│   │   └── app.py                # Admin pages and HTTP endpoints
+│   ├── api/
+│   │   └── app.py                # REST endpoints for fixtures and squads
+│   ├── mcp_agent.py              # MCP CLI entry point (make agent)
+│   ├── main.py                   # Direct-tool CLI entry point (make run)
+│   ├── football_agent.py         # Ollama conversation and MCP tool execution
+│   ├── mcp_client.py             # Converts MCP tool schemas for Ollama
+│   ├── mcp_server/
+│   │   └── server.py             # Exposes football tools over MCP
+│   ├── fixture_resolution.py     # Selects a fixture from the request and context
+│   ├── tool_validation.py        # Checks arguments against MCP tool schemas
+│   ├── formatters.py             # Formats replies and validates squad results
+│   ├── squad_optimizer.py        # Balances squads and selects goalkeepers
+│   ├── services/
+│   │   ├── match_service.py      # Loads match data and runs the optimizer
+│   │   └── admin_service.py      # Validates and applies admin operations
+│   ├── repositories/             # PostgreSQL queries and record updates
+│   ├── db/
+│   │   ├── database.py           # PostgreSQL connections and transactions
+│   │   └── init.sql              # Database initialization
+│   └── static/                   # Assets shared by chat and admin
+├── tests/
+│   ├── api/                      # HTTP tests for chat, admin, and the REST API
+│   ├── integration/              # PostgreSQL integration tests
+│   ├── test_football_agent.py    # Agent behavior with mocked Ollama and MCP
+│   ├── test_formatters.py
+│   ├── test_squad_optimizer.py
+│   ├── test_squad_validation.py
+│   └── test_web_launcher.py
+├── specs/                        # Feature specs and implementation plans
+├── Makefile                      # Development and run commands
+├── compose.yaml                  # Local PostgreSQL and pgAdmin services
+└── pyproject.toml                # Package, dependency, and tooling configuration
+```
 
 ## Test
 
-> Coach: Who is available for the Raheny game? 
-> Coach: Create squads for that game.
+### Automated tests
 
-> Coach:  Who played goalkeeper recently? 
+Run the unit and HTTP tests from the repository root. They run without a
+live Ollama model or PostgreSQL instance.
 
-> Create balanced squads for the Raheny match
+```sh
+uv --config-file ./uv.toml run --locked pytest --ignore=tests/integration
+```
+
+The full suite also uses a disposable PostgreSQL database named
+`football_assistant_test` on `localhost:5432`. The integration tests clear
+tables in that database between cases. After the local Compose PostgreSQL
+service is ready (`make db`), create the database once and load the schema.
+
+```sh
+docker compose exec postgres createdb -U football football_assistant_test
+docker compose exec -T postgres psql -U football -d football_assistant_test \
+  -v ON_ERROR_STOP=1 < src/football_team_assistant/db/init.sql
+make test
+```
+
+### Browser check
+
+Start [browser chat](#browser-chat). Pick a fixture with 10–16 players marked
+available, including at least two eligible goalkeepers. Replace Raheny with
+the opponent from your fixture.
+
+1. Ask “Who is available for the Raheny game?” Compare the reply with the
+   saved availability for the fixture.
+2. In the same conversation, ask “Create squads for that game.” Check that
+   the reply uses the same fixture, lists each available player once, and
+   names an eligible goalkeeper for each squad.
+3. In a fresh conversation, ask “Who is available?” Expect the agent to ask
+   for an opponent or fixture ID.
+
 ## Debugging
 If system see mcp db unsted env variable `unset DATABASE_URL` and try again
 

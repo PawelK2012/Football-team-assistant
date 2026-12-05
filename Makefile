@@ -4,6 +4,7 @@ ADMIN_APP := football_team_assistant.web_admin.app:app
 CHAT_PORT := 8001
 ADMIN_PORT := 8002
 WEB_FLAGS := --host 127.0.0.1 --workers 1 --no-proxy-headers --no-access-log
+LOG_LEVEL ?=debug
 
 .PHONY: install test run webapp admin web
 
@@ -30,7 +31,8 @@ admin:
 
 web:
 	$(UV) run --locked python -m football_team_assistant.web \
-		$(CHAT_APP) $(CHAT_PORT) $(ADMIN_APP) $(ADMIN_PORT) $(WEB_FLAGS)
+		$(CHAT_APP) $(CHAT_PORT) $(ADMIN_APP) $(ADMIN_PORT) \
+		$(WEB_FLAGS) $(if $(LOG_LEVEL),--log-level "$(LOG_LEVEL)")
 
 client:
 	uv run python -m football_team_assistant.mcp_client

@@ -1,6 +1,29 @@
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="Make is required")
+@pytest.mark.parametrize("log_level", ["", "debug"])
+def test_make_web_passes_optional_uvicorn_log_level(log_level: str) -> None:
+    result = subprocess.run(
+        ["make", "-n", "web", f"LOG_LEVEL={log_level}"],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+    command = shlex.split(result.stdout.replace("\\\n", ""))
+
+    if log_level:
+        assert command[-2:] == ["--log-level", log_level]
+    else:
+        assert "--log-level" not in command
 
 
 def test_server_failure_stops_the_other_server(tmp_path: Path) -> None:
