@@ -43,6 +43,16 @@ AgentFactory = Callable[[], FootballAgent]
 Runtime = Callable[[], AbstractAsyncContextManager[AgentFactory | None]]
 
 
+class _AgentTraceFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        parts = [super().format(record)]
+        for field in ("turn_id", "tool_name", "outcome", "duration_ms", "tool_call_count"):
+            value = getattr(record, field, None)
+            if value is not None:
+                parts.append(f"{field}={value}")
+        return " ".join(parts)
+
+
 def error_response(code: str) -> JSONResponse:
     status, message = ERRORS[code]
     public_code = "agent_unavailable" if code == "runtime_unavailable" else code
@@ -77,6 +87,17 @@ async def open_runtime(timeout: float) -> AsyncIterator[AgentFactory | None]:
             await stack.aclose()
             yield None
             return
+
+        agent_logger = logging.getLogger(FootballAgent.__module__)
+        console = logging.StreamHandler()
+        console.setFormatter(_AgentTraceFormatter("%(levelname)s %(message)s"))
+        stack.callback(console.close)
+        stack.callback(agent_logger.removeHandler, console)
+        stack.callback(agent_logger.setLevel, agent_logger.level)
+        stack.callback(setattr, agent_logger, "propagate", agent_logger.propagate)
+        agent_logger.addHandler(console)
+        agent_logger.setLevel(logging.INFO)
+        agent_logger.propagate = False
 
         def make_agent() -> FootballAgent:
             return FootballAgent(ollama=ollama, mcp_session=session, tools=tools)

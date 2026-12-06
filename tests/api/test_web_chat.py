@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
@@ -10,11 +11,12 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
+from mcp.types import Tool
 
 from football_team_assistant.football_agent import FootballAgent
 from football_team_assistant.web_chat import app as chat
 from football_team_assistant.web_chat.conversations import Conversations
-from tests.test_football_agent import TOOLS, mcp_result, model_response
+from tests.test_football_agent import TOOLS, mcp_result, model_response, tool_call
 
 ORIGIN = "http://127.0.0.1:8001"
 HEADERS = {"Origin": ORIGIN}
@@ -228,6 +230,106 @@ def test_degraded_startup_still_serves_page(
         assert response.status_code == 503
         assert response.json()["error"]["code"] == "agent_unavailable"
         assert "private" not in response.text
+
+
+def test_chat_writes_correlated_agent_trace_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    @asynccontextmanager
+    async def ollama() -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace(chat=AsyncMock(return_value=model_response(content="Model reply")))
+
+    @asynccontextmanager
+    async def stdio(*args: object, **kwargs: object) -> AsyncIterator[tuple[None, None]]:
+        yield None, None
+
+    @asynccontextmanager
+    async def session(*args: object) -> AsyncIterator[SimpleNamespace]:
+        tools = [
+            Tool(name=tool["function"]["name"], inputSchema=tool["function"]["parameters"])
+            for tool in TOOLS
+        ]
+        yield SimpleNamespace(
+            initialize=AsyncMock(),
+            list_tools=AsyncMock(return_value=SimpleNamespace(tools=tools)),
+            call_tool=AsyncMock(
+                side_effect=[
+                    mcp_result([{"id": 6}]),
+                    mcp_result([{"name": "Player Payload", "rating": 4.5}]),
+                ]
+            ),
+        )
+
+    monkeypatch.setattr(chat, "AsyncClient", ollama)
+    monkeypatch.setattr(chat, "stdio_client", stdio)
+    monkeypatch.setattr(chat, "ClientSession", session)
+    question = "Who is available for fixture 6?"
+    with client_for(chat.create_app()) as client:
+        identifier = client.post(CONVERSATIONS).json()["conversation_id"]
+        response = client.post(turn_path(identifier), json=turn_data(question))
+        assert response.status_code == 200
+        assert "Player Payload" in response.json()["reply"]
+
+    stderr = capsys.readouterr().err
+    fixture_lookup, model_decision, availability_lookup = stderr.splitlines()
+    assert "INFO MCP tool response received" in fixture_lookup
+    assert "tool_name=fixtures" in fixture_lookup
+    assert "INFO Ollama model decision received" in model_decision
+    assert "tool_call_count=0" in model_decision
+    assert "tool_name=available_players" in availability_lookup
+    assert "outcome=response_received" in availability_lookup
+    assert "duration_ms=" in availability_lookup
+    turn_ids = re.findall(r"\bturn_id=([0-9a-f]{32})\b", stderr)
+    assert len(turn_ids) == 3 and len(set(turn_ids)) == 1
+    for private_text in (identifier, question, "Player Payload", "Model reply"):
+        assert private_text not in stderr
+
+
+@pytest.mark.parametrize(
+    ("selection", "rejected_selection", "first_fixture_date"),
+    [
+        ("2026-12-06", "2026-12-07", "2026-11-01"),
+        ("9", "2026-12-06", "2026-12-06"),
+        ("fixture 9", "10", "2026-11-01"),
+    ],
+)
+def test_fixture_choice_resumes_pending_availability_request(
+    selection: str, rejected_selection: str, first_fixture_date: str
+) -> None:
+    fixtures = [
+        {"id": 5, "date": first_fixture_date, "opponent": "Dunboyne FC"},
+        {"id": 9, "date": "2026-12-06", "opponent": "Dunboyne Fc"},
+        {"id": 10, "date": "2026-12-07", "opponent": "Verona FC"},
+    ]
+    model = SimpleNamespace(
+        chat=AsyncMock(return_value=model_response(tool_call("available_players", fixture_id=9)))
+    )
+    session = SimpleNamespace(
+        call_tool=AsyncMock(
+            side_effect=[mcp_result(fixtures), mcp_result([{"name": "Alex", "rating": 4.5}])]
+        )
+    )
+    agent = FootballAgent(ollama=model, mcp_session=session, tools=TOOLS)
+    with client_for(make_test_app(lambda: agent)) as client:
+        path = turn_path(client.post(CONVERSATIONS).json()["conversation_id"])
+        clarification = client.post(path, json=turn_data("Who is available against Dunboyne FC?"))
+        assert clarification.status_code == 200
+        assert "Multiple fixtures match" in clarification.json()["reply"]
+
+        rejected = client.post(path, json=turn_data(rejected_selection))
+        assert rejected.status_code == 200
+        assert rejected.json()["reply"] == clarification.json()["reply"]
+
+        result = client.post(path, json=turn_data(selection))
+        assert result.status_code == 200
+        assert result.json()["reply"] == "Available players (1):\n\n1. Alex (4.5)"
+
+    assert agent.current_fixture_id == 9
+    model.chat.assert_not_awaited()
+    assert session.call_tool.await_args_list == [
+        call("fixtures", arguments={}),
+        call("available_players", arguments={"fixture_id": 9}),
+    ]
 
 
 def test_fixture_followups_and_clarifications_use_independent_agents(

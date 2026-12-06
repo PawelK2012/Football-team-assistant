@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from time import perf_counter
 from uuid import uuid4
@@ -11,6 +12,8 @@ from mcp.types import CallToolResult
 from ollama import AsyncClient
 
 from football_team_assistant.fixture_resolution import (
+    AmbiguousFixtureError,
+    parse_fixture_choice,
     resolve_fixture,
 )
 from football_team_assistant.formatters import (
@@ -121,6 +124,13 @@ class _MCPToolTimeout(TimeoutError):
     """Identify tool timeouts so the agent can roll back the interrupted turn."""
 
 
+@dataclass(frozen=True)
+class _FixtureClarification:
+    tool_name: str
+    fixtures: list[dict]
+    reply: str
+
+
 class FootballAgent:
     def __init__(
         self,
@@ -139,6 +149,7 @@ class FootballAgent:
         self.tool_names = {tool["function"]["name"] for tool in tools}
 
         self.current_fixture_id: int | None = None
+        self._fixture_clarification: _FixtureClarification | None = None
 
         self.messages = [
             {
@@ -273,19 +284,43 @@ class FootballAgent:
             turn_start = len(self.messages)
             previous_fixture_id = self.current_fixture_id
             try:
-                return await self._run_turn(question, turn_id=turn_id)
+                result = await self._run_turn(question, turn_id=turn_id)
             except _MCPToolTimeout as error:
                 del self.messages[turn_start:]
                 self.current_fixture_id = previous_fixture_id
                 raise TimeoutError(str(error)) from error.__cause__
 
-    async def _run_turn(self, question: str, *, turn_id: str) -> str:
+            if isinstance(result, _FixtureClarification):
+                self._fixture_clarification = result
+                self.messages.append({"role": "assistant", "content": result.reply})
+                return result.reply
+
+            self._fixture_clarification = None
+            return result
+
+    async def _run_turn(self, question: str, *, turn_id: str) -> str | _FixtureClarification:
         self.messages.append(
             {
                 "role": "user",
                 "content": question,
             }
         )
+
+        clarification = self._fixture_clarification
+        if clarification is not None:
+            choice = parse_fixture_choice(question)
+            if choice is not None:
+                matching_ids = {
+                    fixture["id"]
+                    for fixture in clarification.fixtures
+                    if choice == fixture["id"] or choice == str(fixture["date"])
+                }
+                if len(matching_ids) != 1:
+                    return clarification
+                fixture_id = matching_ids.pop()
+                return await self.execute_fixture_tool(
+                    clarification.tool_name, fixture_id, turn_id=turn_id
+                )
 
         requested_tool = None
         lower_question = question.lower()
@@ -309,7 +344,10 @@ class FootballAgent:
 
         # Resolve the fixture before invoking Ollama.
         if requested_tool is not None:
-            selected_id = await self.select_fixture(question, turn_id=turn_id)
+            try:
+                selected_id = await self.select_fixture(question, turn_id=turn_id)
+            except AmbiguousFixtureError as error:
+                return _FixtureClarification(requested_tool, error.fixtures, str(error))
 
             if selected_id is None:
                 return "Which fixture do you mean? Please specify a fixture ID or opponent."
