@@ -1,6 +1,18 @@
 import re
 
 
+class AmbiguousFixtureError(ValueError):
+    def __init__(self, fixtures: list[dict]) -> None:
+        self.fixtures = fixtures
+        choices = "\n".join(
+            f"- Fixture {fixture['id']}, {fixture['opponent']} ({fixture['date']})"
+            for fixture in fixtures
+        )
+        super().__init__(
+            f"Multiple fixtures match. Reply with a fixture ID or date (YYYY-MM-DD).\n\n{choices}"
+        )
+
+
 # todo - it's a duplicate of the same function in agent class
 def extract_explicit_fixture_id(question: str) -> int | None:
     match = re.search(
@@ -9,6 +21,16 @@ def extract_explicit_fixture_id(question: str) -> int | None:
         flags=re.IGNORECASE,
     )
     return int(match.group(1)) if match else None
+
+
+def parse_fixture_choice(reply: str) -> int | str | None:
+    reply = reply.strip()
+    fixture_id = re.fullmatch(r"(?:fixture\s*(?:id\s*)?)?#?\s*(\d+)", reply, re.IGNORECASE)
+    if fixture_id:
+        return int(fixture_id.group(1))
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", reply):
+        return reply
+    return None
 
 
 def resolve_fixture(
@@ -51,12 +73,7 @@ def resolve_fixture(
         unique_ids = {fixture["id"] for fixture in matches}
 
         if len(unique_ids) > 1:
-            descriptions = ", ".join(
-                f"{fixture['id']}: {fixture['opponent']} ({fixture['date']})" for fixture in matches
-            )
-            raise ValueError(
-                f"Multiple fixtures match. Please specify a fixture ID: {descriptions}"
-            )
+            raise AmbiguousFixtureError(matches)
 
         return matches[0]["id"]
 

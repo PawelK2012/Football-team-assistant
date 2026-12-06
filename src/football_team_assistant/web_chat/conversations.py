@@ -9,8 +9,6 @@ from mcp.types import CONNECTION_CLOSED
 
 from football_team_assistant.football_agent import FootballAgent
 
-AMBIGUOUS_FIXTURE = "Multiple fixtures match. Please specify a fixture ID: "
-
 
 class ChatError(Exception):
     def __init__(self, code: str) -> None:
@@ -103,10 +101,6 @@ class Conversations:
             raise ChatError(code) from None
         except ChatError:
             raise
-        except ValueError as error:
-            if str(error).startswith(AMBIGUOUS_FIXTURE):
-                return str(error)
-            raise ChatError("agent_unavailable") from None
         except Exception:
             # Third-party errors may include prompt, tool, or connection details.
             raise ChatError("agent_unavailable") from None
