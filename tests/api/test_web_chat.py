@@ -108,6 +108,16 @@ def test_page_assets_and_turn(client: TestClient) -> None:
     assert reply.headers["cache-control"] == "no-store"
 
 
+def test_settings_page_is_available_at_its_own_url(client: TestClient) -> None:
+    response = client.get("/chat/settings")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert "<h1>Settings</h1>" in response.text
+    assert 'id="show-player-ratings"' in response.text
+    assert 'aria-label="Show player ratings in squads"' in response.text
+    assert 'role="switch"' in response.text
+
+
 def test_availability_action_uses_selected_fixture_without_ollama() -> None:
     fixtures = mcp_result(AVAILABILITY_FIXTURES)
     players = mcp_result([{"name": "Alex", "rating": 4.5}])
@@ -176,6 +186,67 @@ def test_availability_action_times_out_when_the_tool_stalls() -> None:
     assert response.status_code == 504
     assert response.json()["error"]["code"] == "turn_timeout"
     model.chat.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("selection", "list_upcoming"),
+    [
+        pytest.param("10", False, id="fixture-id"),
+        pytest.param("Portmanock FC", False, id="opponent"),
+        pytest.param("10", True, id="after-listing-upcoming-fixtures"),
+    ],
+)
+def test_fixture_reply_resumes_squad_request(
+    sample_squads: dict, selection: str, list_upcoming: bool
+) -> None:
+    fixture = {"id": 10, "date": "2026-12-13", "opponent": "Portmanock FC", "home": True}
+    listing_model_replies = (
+        [model_response(tool_call("fixtures")), model_response(content="Next is Portmanock FC.")]
+        if list_upcoming
+        else []
+    )
+    model = SimpleNamespace(
+        chat=AsyncMock(
+            side_effect=[
+                *listing_model_replies,
+                model_response(tool_call("generate_match_squads", fixture_id=10)),
+            ]
+        )
+    )
+    listing_results = [mcp_result([fixture])] if list_upcoming else []
+    session = SimpleNamespace(
+        call_tool=AsyncMock(
+            side_effect=[
+                *listing_results,
+                mcp_result([fixture]),
+                mcp_result({**sample_squads, "fixture": fixture}),
+            ]
+        )
+    )
+    agent = FootballAgent(ollama=model, mcp_session=session, tools=TOOLS)
+    with client_for(make_test_app(lambda: agent)) as client:
+        path = turn_path(client.post(CONVERSATIONS).json()["conversation_id"])
+        if list_upcoming:
+            upcoming = client.post(path, json=turn_data("Which fixtures are upcoming?"))
+            assert upcoming.status_code == 200
+            assert upcoming.json()["reply"] == "Next is Portmanock FC."
+
+        clarification = client.post(path, json=turn_data("Create balanced squads."))
+        assert clarification.status_code == 200
+        assert "Please specify a fixture ID or opponent" in clarification.json()["reply"]
+
+        result = client.post(path, json=turn_data(selection))
+        assert result.status_code == 200
+        assert "Fixture: Portmanock FC" in result.json()["reply"]
+        assert "Squad A" in result.json()["reply"]
+        assert "Squad B" in result.json()["reply"]
+
+    assert model.chat.await_count == len(listing_model_replies)
+    assert session.call_tool.await_args_list == [
+        *([call("fixtures", arguments={})] if list_upcoming else []),
+        call("fixtures", arguments={}),
+        call("generate_match_squads", arguments={"fixture_id": 10}),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -628,6 +699,16 @@ class BrowserAgent(StubAgent):
             return "Upcoming fixtures: North Test FC and South Test FC."
         if question == "Simulate markup":
             return "<strong>Plain text</strong> " + "wrap" * 80
+        if question == "Simulate availability":
+            return await self.ask_availability(6)
+        if question == "Simulate rated squads":
+            return (
+                "Fixture: North Test FC\nDate: 2026-11-29\n\n"
+                "Squad A (1 players)\nGoalkeeper: Alex\n\n1. Alex (4.5) (GK)\n"
+                "Average rating: 4.50\n\n"
+                "Squad B (1 players)\nGoalkeeper: Sam\n\n1. Sam (3.5) (GK)\n"
+                "Average rating: 3.50\n\nBalance difference: 1.00"
+            )
         fixture = {6: "North Test FC", 7: "South Test FC"}.get(self.current_fixture_id)
         if fixture is None:
             return "Which fixture do you mean? Please specify a fixture ID or opponent."

@@ -3,6 +3,9 @@ import { icon, pageHref, renderSidebar } from "/assets/shell.js";
 
 const CONVERSATIONS = "/chat/conversations";
 const FIXTURES = "/chat/fixtures";
+const CHAT_PATH = "/chat";
+const SETTINGS_PATH = "/chat/settings";
+const RATINGS_PREFERENCE = "football-assistant.show-player-ratings";
 const CREATE_TIMEOUT = 10_000;
 const TURN_TIMEOUT = 95_000;
 const AVAILABILITY_TIMEOUT = 30_000;
@@ -19,6 +22,12 @@ const retry = document.querySelector("#retry");
 const welcome = document.querySelector("#welcome");
 const newChat = document.querySelector("#new-chat");
 const connection = document.querySelector("#connection");
+const chatMain = document.querySelector("#main");
+const settingsMain = document.querySelector("#settings");
+const ratingsToggle = document.querySelector("#show-player-ratings");
+const settingsStatus = document.querySelector("#settings-status");
+const skipLink = document.querySelector(".skip-link");
+const sidebarRoot = document.querySelector(".sidebar");
 const availabilityDialog = document.querySelector("#availability-dialog");
 const availabilityForm = document.querySelector("#availability-form");
 const availabilityFixture = document.querySelector("#availability-fixture");
@@ -39,11 +48,45 @@ const timeLabel = new Intl.DateTimeFormat("en-IE", { hour: "2-digit", minute: "2
 const sidebar = renderSidebar("chat");
 
 function newPage() {
-  return { id: null, busy: false, failed: null, needsFreshContext: false };
+  return { id: null, busy: false, failed: null, needsFreshContext: false, replies: new Map() };
 }
 
 let page = newPage();
 let availabilitySession;
+
+function readRatingsPreference() {
+  try {
+    return localStorage.getItem(RATINGS_PREFERENCE) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+let showPlayerRatings = readRatingsPreference();
+ratingsToggle.checked = showPlayerRatings;
+
+function showRatings(enabled) {
+  showPlayerRatings = enabled;
+  ratingsToggle.checked = enabled;
+  for (const [content, text] of page.replies) {
+    content.replaceChildren(renderReply(text, enabled));
+  }
+}
+
+ratingsToggle.addEventListener("change", () => {
+  showRatings(ratingsToggle.checked);
+  settingsStatus.hidden = true;
+  try {
+    localStorage.setItem(RATINGS_PREFERENCE, String(showPlayerRatings));
+  } catch {
+    settingsStatus.textContent = "This browser could not save the setting.";
+    settingsStatus.hidden = false;
+  }
+});
+
+window.addEventListener("storage", (event) => {
+  if (event.key === RATINGS_PREFERENCE || event.key === null) showRatings(readRatingsPreference());
+});
 
 function updateControls() {
   send.disabled = page.busy || !page.id;
@@ -113,6 +156,7 @@ async function openAvailability() {
   try {
     const fixtures = await request(FIXTURES, { signal }, AVAILABILITY_TIMEOUT);
     if (signal.aborted) return;
+    fixtures.sort((first, second) => second.date.localeCompare(first.date));
     for (const fixture of fixtures) {
       const location = fixture.home ? "Home" : "Away";
       const label = `${fixture.opponent} · ${fixture.date} · ${location} · #${fixture.id}`;
@@ -193,8 +237,13 @@ function appendMessage(role, text) {
   label.textContent = role;
   const content = document.createElement(isCoach ? "p" : "div");
   content.className = "message-content";
-  if (isCoach) content.textContent = text;
-  else content.append(renderReply(text || "The assistant returned an empty reply."));
+  if (isCoach) {
+    content.textContent = text;
+  } else {
+    const reply = text || "The assistant returned an empty reply.";
+    page.replies.set(content, reply);
+    content.append(renderReply(reply, showPlayerRatings));
+  }
   const timestamp = document.createElement("time");
   const now = new Date();
   timestamp.className = "message-time";
@@ -309,7 +358,7 @@ retry.addEventListener("click", async () => {
 
 function release(id) {
   if (!id) return;
-  void fetch(`${CONVERSATIONS}/${id}`, { method: "DELETE", keepalive: true }).catch(() => {});
+  void fetch(`${CONVERSATIONS}/${id}`, { method: "DELETE", keepalive: true }).catch(() => { });
 }
 
 function resetConversation() {
@@ -358,13 +407,33 @@ ratings.href = pageHref("ratings");
 ratings.append(icon("chart-no-axes-column"), "Player ratings");
 prompts.append(ratings);
 
-document.querySelector(".sidebar nav").addEventListener("click", (event) => {
-  const link = event.target.closest("[data-chat-action]");
+function showView(focus = false) {
+  const isSettings = location.pathname === SETTINGS_PATH;
+  chatMain.hidden = isSettings;
+  settingsMain.hidden = !isSettings;
+  document.title = `${isSettings ? "Settings" : "Chat"} · Football Assistant`;
+  const visibleMain = isSettings ? settingsMain : chatMain;
+  skipLink.href = `#${visibleMain.id}`;
+  for (const link of sidebarRoot.querySelectorAll(`nav a[href="${CHAT_PATH}"], nav a[href="${SETTINGS_PATH}"]`)) {
+    if (link.pathname === location.pathname) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (focus) visibleMain.focus();
+}
+
+sidebarRoot.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
   if (!link || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const path = link.pathname;
+  if (link.origin !== location.origin || (path !== CHAT_PATH && path !== SETTINGS_PATH)) return;
   event.preventDefault();
   sidebar.closeMenu();
-  selectPrompt(link.dataset.chatAction);
+  if (path !== location.pathname) history.pushState(null, "", path);
+  showView(true);
+  if (link.dataset.chatAction) selectPrompt(link.dataset.chatAction);
 });
+
+window.addEventListener("popstate", () => showView(true));
 
 window.addEventListener("pagehide", () => {
   const id = page.id;
@@ -378,5 +447,6 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) resetConversation();
 });
 
+showView();
 void initialize();
-selectPrompt(new URL(location.href).searchParams.get("action"));
+if (!chatMain.hidden) selectPrompt(new URL(location.href).searchParams.get("action"));

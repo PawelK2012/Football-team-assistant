@@ -205,6 +205,7 @@ class FootballAgent:
         question: str,
         *,
         turn_id: str | None = None,
+        fixtures: list[dict] | None = None,
     ) -> int | None:
         """
         Resolve and validate a fixture using MCP data.
@@ -214,7 +215,8 @@ class FootballAgent:
         - Opponent names
         - Follow-up questions using current fixture
         """
-        fixtures = await self.list_fixtures(turn_id=turn_id)
+        if fixtures is None:
+            fixtures = await self.list_fixtures(turn_id=turn_id)
         selected_id = resolve_fixture(question, fixtures, self.current_fixture_id)
 
         if selected_id is not None:
@@ -332,17 +334,23 @@ class FootballAgent:
         clarification = self._fixture_clarification
         if clarification is not None:
             choice = parse_fixture_choice(question)
-            if choice is not None:
-                matching_ids = {
-                    fixture["id"]
-                    for fixture in clarification.fixtures
-                    if choice == fixture["id"] or choice == str(fixture["date"])
-                }
-                if len(matching_ids) != 1:
-                    return clarification
-                fixture_id = matching_ids.pop()
+            opponent = question.strip().casefold()
+            matches = [
+                fixture
+                for fixture in clarification.fixtures
+                if choice in (fixture["id"], str(fixture["date"]))
+                or (choice is None and opponent == fixture["opponent"].casefold())
+            ]
+            matching_ids = {fixture["id"] for fixture in matches}
+            if len(matching_ids) == 1:
                 return await self.execute_fixture_tool(
-                    clarification.tool_name, fixture_id, turn_id=turn_id
+                    clarification.tool_name, matching_ids.pop(), turn_id=turn_id
+                )
+            if choice is not None:
+                return clarification
+            if matches:
+                return _FixtureClarification(
+                    clarification.tool_name, matches, str(AmbiguousFixtureError(matches))
                 )
 
         requested_tool = None
@@ -367,13 +375,20 @@ class FootballAgent:
 
         # Resolve the fixture before invoking Ollama.
         if requested_tool is not None:
+            fixtures = await self.list_fixtures(turn_id=turn_id)
             try:
-                selected_id = await self.select_fixture(question, turn_id=turn_id)
+                selected_id = await self.select_fixture(
+                    question, turn_id=turn_id, fixtures=fixtures
+                )
             except AmbiguousFixtureError as error:
                 return _FixtureClarification(requested_tool, error.fixtures, str(error))
 
             if selected_id is None:
-                return "Which fixture do you mean? Please specify a fixture ID or opponent."
+                return _FixtureClarification(
+                    requested_tool,
+                    fixtures,
+                    "Which fixture do you mean? Please specify a fixture ID or opponent.",
+                )
 
         for _ in range(MAX_TOOL_ITERATIONS):
             messages = list(self.messages)
