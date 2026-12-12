@@ -2,8 +2,10 @@ import { renderReply } from "/assets/chat-reply.js";
 import { icon, pageHref, renderSidebar } from "/assets/shell.js";
 
 const CONVERSATIONS = "/chat/conversations";
+const FIXTURES = "/chat/fixtures";
 const CREATE_TIMEOUT = 10_000;
 const TURN_TIMEOUT = 95_000;
+const AVAILABILITY_TIMEOUT = 30_000;
 const composer = document.querySelector("#composer");
 const message = document.querySelector("#message");
 const send = document.querySelector("#send");
@@ -17,9 +19,16 @@ const retry = document.querySelector("#retry");
 const welcome = document.querySelector("#welcome");
 const newChat = document.querySelector("#new-chat");
 const connection = document.querySelector("#connection");
+const availabilityDialog = document.querySelector("#availability-dialog");
+const availabilityForm = document.querySelector("#availability-form");
+const availabilityFixture = document.querySelector("#availability-fixture");
+const emptyFixture = availabilityFixture.options[0];
+const showAvailable = document.querySelector("#show-available");
+const availabilityStatus = document.querySelector("#availability-status");
+const availabilityResult = document.querySelector("#availability-result");
 const quickActions = {
   fixtures: ["Upcoming fixtures", "calendar-days", "Which fixtures are upcoming?"],
-  availability: ["Available players", "users", "Who is available for the match against opponent name?"],
+  availability: ["Available players", "users"],
   squads: ["Create squads", "waypoints", "Create balanced squads for the match against opponent name."],
   goalkeepers: [
     "GK rotation", "hand",
@@ -34,6 +43,7 @@ function newPage() {
 }
 
 let page = newPage();
+let availabilitySession;
 
 function updateControls() {
   send.disabled = page.busy || !page.id;
@@ -63,8 +73,11 @@ class ChatRequestError extends Error {
 async function request(path, options, timeout) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
   try {
-    const response = await fetch(path, { ...options, signal: controller.signal });
+    const response = await fetch(path, { ...options, signal });
     const data = await response.json();
     if (!response.ok) {
       throw new ChatRequestError(data.error?.code, data.error?.message);
@@ -80,6 +93,76 @@ function explain(error, timeoutText) {
   if (error instanceof ChatRequestError && error.message) return error.message;
   return "Could not reach the chat service. Try again.";
 }
+
+function setAvailabilityStatus(text, isError = false) {
+  availabilityStatus.textContent = text;
+  availabilityStatus.toggleAttribute("data-error", isError);
+}
+
+async function openAvailability() {
+  availabilitySession?.abort();
+  availabilitySession = new AbortController();
+  const { signal } = availabilitySession;
+  availabilityFixture.replaceChildren(emptyFixture);
+  availabilityFixture.value = "";
+  availabilityFixture.disabled = true;
+  showAvailable.disabled = true;
+  availabilityResult.textContent = "";
+  setAvailabilityStatus("Loading fixtures…");
+  availabilityDialog.showModal();
+  try {
+    const fixtures = await request(FIXTURES, { signal }, AVAILABILITY_TIMEOUT);
+    if (signal.aborted) return;
+    for (const fixture of fixtures) {
+      const location = fixture.home ? "Home" : "Away";
+      const label = `${fixture.opponent} · ${fixture.date} · ${location} · #${fixture.id}`;
+      availabilityFixture.add(new Option(label, fixture.id));
+    }
+    availabilityFixture.disabled = fixtures.length === 0;
+    setAvailabilityStatus(fixtures.length ? "" : "No fixtures found.");
+  } catch (error) {
+    if (!signal.aborted) setAvailabilityStatus(explain(error, "Loading fixtures timed out."), true);
+  }
+}
+
+availabilityFixture.addEventListener("change", () => {
+  availabilityResult.textContent = "";
+  setAvailabilityStatus("");
+  showAvailable.disabled = !availabilityFixture.value;
+});
+
+availabilityForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (showAvailable.disabled || !availabilityFixture.value) return;
+  const { signal } = availabilitySession;
+  const fixtureId = availabilityFixture.value;
+  availabilityFixture.disabled = true;
+  showAvailable.disabled = true;
+  availabilityResult.textContent = "";
+  setAvailabilityStatus("Loading available players…");
+  try {
+    const result = await request(
+      `${FIXTURES}/${fixtureId}/available-players`, { signal }, AVAILABILITY_TIMEOUT,
+    );
+    if (signal.aborted) return;
+    availabilityResult.textContent = result.reply;
+    setAvailabilityStatus("");
+  } catch (error) {
+    if (!signal.aborted) {
+      setAvailabilityStatus(explain(error, "Loading available players timed out. Try again."), true);
+    }
+  } finally {
+    if (!signal.aborted) {
+      availabilityFixture.disabled = false;
+      showAvailable.disabled = false;
+    }
+  }
+});
+
+document.querySelector("#close-availability").addEventListener("click", () => availabilityDialog.close());
+availabilityDialog.addEventListener("close", () => {
+  if (!availabilityDialog.open) availabilitySession.abort();
+});
 
 function isNearLatestMessage() {
   return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 32;
@@ -248,6 +331,10 @@ newChat.addEventListener("click", () => {
 
 function selectPrompt(action) {
   if (!Object.hasOwn(quickActions, action)) return;
+  if (action === "availability") {
+    void openAvailability();
+    return;
+  }
   const [, , text] = quickActions[action];
   const placeholder = "opponent name";
   const start = text.indexOf(placeholder);

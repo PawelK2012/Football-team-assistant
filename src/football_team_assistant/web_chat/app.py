@@ -5,9 +5,11 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import FastAPI, Request
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from mcp import ClientSession, StdioServerParameters
@@ -15,19 +17,22 @@ from mcp.client.stdio import stdio_client
 from ollama import AsyncClient
 from starlette.exceptions import HTTPException
 
+from football_team_assistant.api.models.fixture import Fixture
 from football_team_assistant.football_agent import FootballAgent
 from football_team_assistant.mcp_client import to_ollama_tool
-from football_team_assistant.web_chat.conversations import ChatError, Conversations
+from football_team_assistant.web_chat.conversations import ChatError, Conversations, agent_request
 
 HOST = "127.0.0.1:8001"
 ORIGIN = f"http://{HOST}"
 STATIC = Path(__file__).resolve().parent / "static"
+AVAILABILITY_TIMEOUT_SECONDS = 25.0
 logger = logging.getLogger(__name__)
 
 ERRORS = {
     "invalid_request": (400, "Enter a valid message and try again."),
     "access_denied": (403, "Open the chat on the computer running the agent."),
     "conversation_missing": (404, "The previous fixture context was lost. Start fresh to resend."),
+    "fixture_missing": (404, "This fixture is no longer available. Choose another fixture."),
     "turn_pending": (409, "A reply is still pending. Try again once it finishes."),
     "unsupported_content_type": (415, "Send the message as JSON."),
     "agent_unavailable": (503, "The football agent is unavailable. Try again."),
@@ -125,6 +130,13 @@ async def read_turn(request: Request) -> tuple[str, str]:
     return request_id, message
 
 
+def availability_agent(request: Request) -> FootballAgent:
+    factory = request.app.state.agent_factory
+    if factory is None:
+        raise ChatError("runtime_unavailable")
+    return factory()
+
+
 def create_app(
     *,
     runtime: Runtime | None = None,
@@ -136,6 +148,7 @@ def create_app(
         async with runtime() if runtime is not None else open_runtime(startup_timeout) as factory:
             conversations = Conversations(factory, turn_timeout)
             app.state.conversations = conversations
+            app.state.agent_factory = factory
             try:
                 yield
             finally:
@@ -204,6 +217,20 @@ def create_app(
         return FileResponse(
             STATIC.parents[1] / "static" / "tactics-wallpaper.png", media_type="image/png"
         )
+
+    @app.get("/chat/fixtures")
+    async def fixtures(request: Request) -> list[Fixture]:
+        async with agent_request(min(turn_timeout, AVAILABILITY_TIMEOUT_SECONDS)):
+            records = await availability_agent(request).list_fixtures()
+            return [Fixture.model_validate(record) for record in records]
+
+    @app.get("/chat/fixtures/{fixture_id}/available-players")
+    async def available_players(
+        request: Request, fixture_id: Annotated[int, PathParam(gt=0)]
+    ) -> dict[str, int | str]:
+        async with agent_request(min(turn_timeout, AVAILABILITY_TIMEOUT_SECONDS)):
+            reply = await availability_agent(request).ask_availability(fixture_id)
+            return {"fixture_id": fixture_id, "reply": reply}
 
     @app.post("/chat/conversations", status_code=201)
     async def create_conversation(request: Request) -> dict[str, str]:

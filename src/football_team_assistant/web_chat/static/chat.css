@@ -228,6 +228,29 @@ body[data-app="chat"] .layout { height: 100dvh; min-height: 24rem; }
 }
 .prompt .icon { color: var(--lime); }
 
+#availability-dialog {
+  width: min(32rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 1.35rem;
+  border: 1px solid var(--border-accent);
+  background: var(--surface);
+  color: inherit;
+}
+#availability-dialog::backdrop { background: #020f16bc; }
+#availability-form { display: grid; gap: .75rem; margin-top: 1rem; }
+#availability-fixture {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .5rem .7rem;
+  border: 1px solid var(--border-accent);
+  background: var(--surface-deep);
+  color: inherit;
+}
+#availability-status, #availability-result { margin-top: .9rem; }
+#availability-status:empty, #availability-result:empty { margin: 0; }
+#availability-status[data-error] { color: var(--error); }
+#availability-result { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 #composer {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

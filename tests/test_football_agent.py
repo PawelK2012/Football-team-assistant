@@ -124,6 +124,41 @@ def availability_fixtures() -> list[dict]:
 
 
 @pytest.mark.asyncio
+async def test_availability_workflow_returns_exact_tool_data(
+    agent: FootballAgent, availability_fixtures: list[dict]
+) -> None:
+    history = list(agent.messages)
+    agent.mcp_session.call_tool.side_effect = [
+        mcp_result(availability_fixtures),
+        mcp_result([{"name": "Alex", "rating": 4.5}, {"name": "Sam", "rating": 3.5}]),
+    ]
+
+    reply = await agent.ask_availability(6)
+
+    assert reply == "Available players (2):\n\n1. Alex (4.5)\n2. Sam (3.5)"
+    assert agent.mcp_session.call_tool.await_args_list == [
+        call("fixtures", arguments={}),
+        call("available_players", arguments={"fixture_id": 6}),
+    ]
+    agent.ollama.chat.assert_not_awaited()
+    assert agent.current_fixture_id is None
+    assert agent.messages == history
+
+
+@pytest.mark.asyncio
+async def test_availability_workflow_rejects_malformed_tool_data(
+    agent: FootballAgent, availability_fixtures: list[dict]
+) -> None:
+    agent.mcp_session.call_tool.side_effect = [
+        mcp_result(availability_fixtures),
+        mcp_result([{"name": "Alex"}]),
+    ]
+
+    with pytest.raises(ValueError, match="available_players.*missing rating"):
+        await agent.ask_availability(6)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "question, model_replies, expected_tool_calls, expected_answer",
     [

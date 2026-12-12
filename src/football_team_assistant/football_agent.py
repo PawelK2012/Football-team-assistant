@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from time import perf_counter
+from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -124,6 +125,10 @@ class _MCPToolTimeout(TimeoutError):
     """Identify tool timeouts so the agent can roll back the interrupted turn."""
 
 
+class FixtureNotFoundError(LookupError):
+    """A selected fixture no longer exists."""
+
+
 @dataclass(frozen=True)
 class _FixtureClarification:
     tool_name: str
@@ -188,6 +193,13 @@ class FootballAgent:
         )
         return result
 
+    async def list_fixtures(self, *, turn_id: str | None = None) -> list[dict]:
+        result = await self._call_tool("fixtures", {}, turn_id=turn_id or uuid4().hex)
+        fixtures = extract_tool_result(result)
+        if not isinstance(fixtures, list) or not all(isinstance(item, dict) for item in fixtures):
+            raise ValueError("fixtures returned an invalid result")
+        return fixtures
+
     async def select_fixture(
         self,
         question: str,
@@ -202,15 +214,8 @@ class FootballAgent:
         - Opponent names
         - Follow-up questions using current fixture
         """
-        result = await self._call_tool("fixtures", {}, turn_id=turn_id)
-
-        fixtures = extract_tool_result(result)
-
-        selected_id = resolve_fixture(
-            question=question,
-            fixtures=fixtures,
-            current_fixture_id=self.current_fixture_id,
-        )
+        fixtures = await self.list_fixtures(turn_id=turn_id)
+        selected_id = resolve_fixture(question, fixtures, self.current_fixture_id)
 
         if selected_id is not None:
             self.current_fixture_id = selected_id
@@ -219,19 +224,9 @@ class FootballAgent:
 
         return selected_id
 
-    async def execute_fixture_tool(
-        self,
-        name: str,
-        fixture_id: int,
-        *,
-        turn_id: str | None = None,
-    ) -> str:
-        """
-        Execute a fixture-specific MCP tool.
-
-        Python controls the fixture ID and formats
-        the response deterministically.
-        """
+    async def _fetch_fixture_tool_data(
+        self, name: str, fixture_id: int, *, turn_id: str | None
+    ) -> Any:
         arguments = {
             "fixture_id": fixture_id,
         }
@@ -248,6 +243,22 @@ class FootballAgent:
 
         data = extract_tool_result(result)
         validate_availability_result(name, data)
+        return data
+
+    async def execute_fixture_tool(
+        self,
+        name: str,
+        fixture_id: int,
+        *,
+        turn_id: str | None = None,
+    ) -> str:
+        """
+        Execute a fixture-specific MCP tool.
+
+        Python controls the fixture ID and formats
+        the response deterministically.
+        """
+        data = await self._fetch_fixture_tool_data(name, fixture_id, turn_id=turn_id)
 
         self.current_fixture_id = fixture_id
 
@@ -277,6 +288,18 @@ class FootballAgent:
         )
 
         return formatted
+
+    async def ask_availability(self, fixture_id: int) -> str:
+        """Return availability for a fixture explicitly selected by the caller."""
+        turn_id = uuid4().hex
+        fixtures = await self.list_fixtures(turn_id=turn_id)
+        if not any(fixture.get("id") == fixture_id for fixture in fixtures):
+            raise FixtureNotFoundError
+
+        players = await self._fetch_fixture_tool_data(
+            "available_players", fixture_id, turn_id=turn_id
+        )
+        return format_available_players(players)
 
     async def ask(self, question: str) -> str:
         async with self._turn_lock:

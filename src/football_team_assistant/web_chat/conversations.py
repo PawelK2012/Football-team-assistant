@@ -1,5 +1,6 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from secrets import token_urlsafe
 
@@ -7,13 +8,36 @@ from anyio import BrokenResourceError, ClosedResourceError
 from mcp import MCPError
 from mcp.types import CONNECTION_CLOSED
 
-from football_team_assistant.football_agent import FootballAgent
+from football_team_assistant.football_agent import FixtureNotFoundError, FootballAgent
 
 
 class ChatError(Exception):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+@asynccontextmanager
+async def agent_request(timeout: float) -> AsyncIterator[None]:
+    try:
+        async with asyncio.timeout(timeout):
+            yield
+    except TimeoutError:
+        raise ChatError("turn_timeout") from None
+    except FixtureNotFoundError:
+        raise ChatError("fixture_missing") from None
+    except (BrokenResourceError, ClosedResourceError):
+        raise ChatError("runtime_unavailable") from None
+    except MCPError as error:
+        code = (
+            "runtime_unavailable" if error.error.code == CONNECTION_CLOSED else "agent_unavailable"
+        )
+        raise ChatError(code) from None
+    except ChatError:
+        raise
+    except Exception:
+        # Third-party errors may include prompt, tool, or connection details.
+        raise ChatError("agent_unavailable") from None
 
 
 @dataclass
@@ -82,28 +106,12 @@ class Conversations:
         fixture_id = agent.current_fixture_id
         completed = False
         try:
-            async with asyncio.timeout(self._timeout):
+            async with agent_request(self._timeout):
                 reply = await agent.ask(message)
             if not isinstance(reply, str) or not reply.strip():
                 raise ChatError("agent_unavailable")
             completed = True
             return reply
-        except TimeoutError:
-            raise ChatError("turn_timeout") from None
-        except (BrokenResourceError, ClosedResourceError):
-            raise ChatError("runtime_unavailable") from None
-        except MCPError as error:
-            code = (
-                "runtime_unavailable"
-                if error.error.code == CONNECTION_CLOSED
-                else "agent_unavailable"
-            )
-            raise ChatError(code) from None
-        except ChatError:
-            raise
-        except Exception:
-            # Third-party errors may include prompt, tool, or connection details.
-            raise ChatError("agent_unavailable") from None
         finally:
             if not completed:
                 del agent.messages[history_length:]
