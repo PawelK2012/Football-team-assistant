@@ -40,6 +40,8 @@ src/football_team_assistant/repositories/player_repository.py
 src/football_team_assistant/services/__init__.py
 src/football_team_assistant/services/admin_service.py
 src/football_team_assistant/services/match_service.py
+
+src/football_team_assistant/static/Trinity Donaghmede FC logo.png
 src/football_team_assistant/static/chat-reply.js
 src/football_team_assistant/static/clipboard.png
 src/football_team_assistant/static/favicon.png
@@ -52,6 +54,7 @@ src/football_team_assistant/static/markdown-it-license.txt
 src/football_team_assistant/static/markdown-it.min.js
 src/football_team_assistant/static/shell.js
 src/football_team_assistant/static/tactics-wallpaper.png
+src/football_team_assistant/static/trinity-donaghmede-fc.png
 src/football_team_assistant/static/ui.css
 src/football_team_assistant/web_admin/__init__.py
 src/football_team_assistant/web_admin/app.py

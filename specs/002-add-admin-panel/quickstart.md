@@ -100,16 +100,16 @@ and before deleting seeded records.
 
 ## Automated verification
 
-Initialize the separate `football_assistant_test` database using the CI setup in
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), then run:
+Run the unit and HTTP tests and check formatting.
 
 ```sh
-uv --config-file ./uv.toml run --locked pytest -v \
-  tests/test_admin_service.py tests/api tests/integration/test_admin_operations.py
-uv --config-file ./uv.toml run --locked pytest -v
-uv --config-file ./uv.toml run --locked ruff check .
-uv --config-file ./uv.toml run --locked ruff format --check .
+make test
+make lint
 ```
+
+Follow the [PostgreSQL integration test setup](../../README.md#postgresql-integration-tests)
+to initialize a disposable loopback database and run `make test-integration`
+with an explicit `TEST_DATABASE_URL`.
 
 Verify that malformed inputs, stale IDs and forced mid-batch failures leave saved
 statuses intact. Check two saves for the same player and fixture and verify that the

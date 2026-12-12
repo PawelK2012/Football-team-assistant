@@ -134,23 +134,47 @@ to 10 model calls per turn.
 
 ### Automated tests
 
-Run the unit and HTTP tests from the repository root. They run without a
-live Ollama model or PostgreSQL instance.
+Run the unit, agent, and HTTP tests from the repository root. They run without a
+live Ollama model or PostgreSQL instance. CI runs the same test selection through
+`make coverage`, which reports missing lines and stores data in `build/.coverage`.
+The test targets use the checked-in lockfile. Tests under `tests/integration/`
+run in the separate PostgreSQL job, and every other test under `tests/` runs
+in the non-database job.
 
 ```sh
-uv --config-file ./uv.toml run --locked pytest --ignore=tests/integration
+make install
+make lint
+make test
+make coverage
 ```
 
-The full suite also uses a disposable PostgreSQL database named
-`football_assistant_test` on `localhost:5432`. The integration tests clear
-tables in that database between cases. After the local Compose PostgreSQL
-service is ready (`make db`), create the database once and load the schema.
+### PostgreSQL integration tests
+
+The integration tests require `TEST_DATABASE_URL` and clear tables between cases.
+Use a disposable database named `football_assistant_test` with synthetic data.
+Give the URL a single numeric loopback host, `127.0.0.1` or `::1`, and omit
+`hostaddr` and `service` options. CI reaches its PostgreSQL service through
+the runner's loopback interface. The commands ignore libpq address, port, and
+service environment overrides and use the explicitly supplied test URL. Pytest
+disables application `.env` loading and asks PostgreSQL to confirm the database
+name before clearing tables.
+
+After the local Compose PostgreSQL service is ready (`make db`), create the test
+database once. With `psql` on your `PATH`, you can then use the same commands as CI.
 
 ```sh
 docker compose exec postgres createdb -U football football_assistant_test
-docker compose exec -T postgres psql -U football -d football_assistant_test \
-  -v ON_ERROR_STOP=1 < src/football_team_assistant/db/init.sql
-make test
+export TEST_DATABASE_URL='postgresql://football:football@127.0.0.1:5432/football_assistant_test'
+make init-test-db
+make test-integration
+```
+
+If you use the `psql` client inside Compose, load the schema with this command
+in place of `make init-test-db`.
+
+```sh
+docker compose exec -T postgres psql -X -U football -d football_assistant_test \
+  --set=ON_ERROR_STOP=1 --single-transaction --file=- < src/football_team_assistant/db/init.sql
 ```
 
 ### Browser check

@@ -11,7 +11,7 @@ import pytest
 @pytest.mark.parametrize("log_level", ["", "debug"])
 def test_make_web_passes_optional_uvicorn_log_level(log_level: str) -> None:
     result = subprocess.run(
-        ["make", "-n", "web", f"LOG_LEVEL={log_level}"],
+        ["make", "--no-print-directory", "-n", "web", f"LOG_LEVEL={log_level}"],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
         text=True,

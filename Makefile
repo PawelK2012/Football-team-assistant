@@ -1,4 +1,7 @@
 UV := uv --config-file ./uv.toml
+TEST_RUN := $(UV) run --locked --no-env-file
+PYTEST := $(TEST_RUN) pytest
+NON_DATABASE_TESTS := tests --ignore=tests/integration
 CHAT_APP := football_team_assistant.web_chat.app:app
 ADMIN_APP := football_team_assistant.web_admin.app:app
 CHAT_PORT := 8001
@@ -6,16 +9,23 @@ ADMIN_PORT := 8002
 WEB_FLAGS := --host 127.0.0.1 --workers 1 --no-proxy-headers --no-access-log
 LOG_LEVEL ?=debug
 
-.PHONY: install test run webapp admin web
+.PHONY: install test test-integration init-test-db coverage lint run webapp admin web
 
 install:
-	$(UV) sync
+	$(UV) sync --locked
 
 test:
-	$(UV) run pytest -v
+	$(PYTEST) -v $(NON_DATABASE_TESTS)
+
+test-integration:
+	$(PYTEST) -v tests/integration
+
+init-test-db:
+	$(TEST_RUN) python -m tests.database_safety
 
 coverage:
-	$(UV) run pytest --cov --cov-report=term-missing tests
+	mkdir -p build
+	COVERAGE_FILE=build/.coverage $(PYTEST) -v --cov --cov-report=term-missing $(NON_DATABASE_TESTS)
 
 run:
 	uv --config-file ./uv.toml run python -m football_team_assistant.main
@@ -40,8 +50,8 @@ client:
 agent:
 	uv run python -m football_team_assistant.mcp_agent
 lint:
-	$(UV) run ruff check .
-	$(UV) run ruff format --check .
+	$(UV) run --locked ruff check .
+	$(UV) run --locked ruff format --check .
 
 format:
 	$(UV) run ruff check --fix .

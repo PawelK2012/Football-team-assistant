@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.12"
+
 jobs:
   lint:
     name: Ruff
@@ -14,6 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.2
@@ -21,16 +29,13 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install "$UV_PYTHON"
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: make install
 
-      - name: Lint
-        run: uv run --locked ruff check .
-
-      - name: Check formatting
-        run: uv run --locked ruff format --check .
+      - name: Check lint and formatting
+        run: make lint
 
   unit-tests:
     name: Unit Tests
@@ -39,6 +44,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.2
@@ -46,13 +53,13 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install "$UV_PYTHON"
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: make install
 
-      - name: Run unit tests
-        run: uv run --locked pytest -v tests/test_squad_optimizer.py
+      - name: Run non-database tests with coverage
+        run: make coverage
 
   integration-tests:
     name: Integration Tests
@@ -74,11 +81,13 @@ jobs:
           --health-retries 10
 
     env:
-      DATABASE_URL: postgresql://football:football@localhost:5432/football_assistant_test
+      TEST_DATABASE_URL: postgresql://football:football@127.0.0.1:5432/football_assistant_test
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.2
@@ -86,18 +95,13 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install "$UV_PYTHON"
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: make install
 
       - name: Initialize database
-        run: |
-          PGPASSWORD=football psql \
-            -h localhost \
-            -U football \
-            -d football_assistant_test \
-            -f src/football_team_assistant/db/init.sql
+        run: make init-test-db
 
       - name: Run integration tests
-        run: uv run --locked pytest -v tests/integration
+        run: make test-integration
