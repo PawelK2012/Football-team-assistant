@@ -21,6 +21,11 @@ from tests.test_football_agent import TOOLS, mcp_result, model_response, tool_ca
 ORIGIN = "http://127.0.0.1:8001"
 HEADERS = {"Origin": ORIGIN}
 CONVERSATIONS = "/chat/conversations"
+FIXTURES = "/chat/fixtures"
+AVAILABILITY_FIXTURES = [
+    {"id": 6, "date": "2026-11-29", "opponent": "North Test FC", "home": True},
+    {"id": 7, "date": "2026-11-30", "opponent": "North Test FC", "home": False},
+]
 
 
 class StubAgent:
@@ -73,6 +78,8 @@ def test_page_assets_and_turn(client: TestClient) -> None:
     assert 'class="brand" href="/chat"' in page.text
     assert 'aria-label="Quick actions"' in page.text
     assert 'id="reply-ball" aria-hidden="true" hidden' in page.text
+    assert 'id="availability-dialog"' in page.text
+    assert "Show available players" in page.text
     for asset in ("clipboard.png", "favicon.png", "trinity-donaghmede-fc.png", "ui.css"):
         assert f"/assets/{asset}" in page.text
         assert client.get(f"/assets/{asset}").status_code == 200
@@ -99,6 +106,76 @@ def test_page_assets_and_turn(client: TestClient) -> None:
     reply = client.post(turn_path(created.json()["conversation_id"]), json=data)
     assert reply.json() == {"request_id": data["request_id"], "reply": "Reply to upcoming fixtures"}
     assert reply.headers["cache-control"] == "no-store"
+
+
+def test_availability_action_uses_selected_fixture_without_ollama() -> None:
+    fixtures = mcp_result(AVAILABILITY_FIXTURES)
+    players = mcp_result([{"name": "Alex", "rating": 4.5}])
+    model = SimpleNamespace(chat=AsyncMock(return_value=model_response()))
+    session = SimpleNamespace(
+        call_tool=AsyncMock(side_effect=[fixtures, fixtures, players, fixtures, players])
+    )
+    agent = FootballAgent(ollama=model, mcp_session=session, tools=TOOLS)
+    with client_for(make_test_app(lambda: agent)) as client:
+        listing = client.get(FIXTURES)
+        assert listing.json() == AVAILABILITY_FIXTURES
+        response = client.get(f"{FIXTURES}/7/available-players")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "fixture_id": 7,
+            "reply": "Available players (1):\n\n1. Alex (4.5)",
+        }
+        model.chat.assert_not_awaited()
+        assert agent.current_fixture_id is None
+
+        identifier = client.post(CONVERSATIONS).json()["conversation_id"]
+        chat_reply = client.post(
+            turn_path(identifier), json=turn_data("Who is available for fixture 6?")
+        )
+        assert chat_reply.status_code == 200
+        assert chat_reply.json()["reply"] == response.json()["reply"]
+
+    model.chat.assert_awaited_once()
+    assert agent.current_fixture_id == 6
+    assert session.call_tool.await_args_list == [
+        call("fixtures", arguments={}),
+        call("fixtures", arguments={}),
+        call("available_players", arguments={"fixture_id": 7}),
+        call("fixtures", arguments={}),
+        call("available_players", arguments={"fixture_id": 6}),
+    ]
+
+
+def test_availability_action_rejects_invalid_and_missing_fixtures() -> None:
+    model = SimpleNamespace(chat=AsyncMock())
+    session = SimpleNamespace(call_tool=AsyncMock(return_value=mcp_result(AVAILABILITY_FIXTURES)))
+    agent = FootballAgent(ollama=model, mcp_session=session, tools=TOOLS)
+    with client_for(make_test_app(lambda: agent)) as client:
+        assert client.get(f"{FIXTURES}/0/available-players").status_code == 422
+        response = client.get(f"{FIXTURES}/99/available-players")
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "fixture_missing"
+
+    model.chat.assert_not_awaited()
+    session.call_tool.assert_awaited_once_with("fixtures", arguments={})
+
+
+def test_availability_action_times_out_when_the_tool_stalls() -> None:
+    async def call_tool(name: str, *, arguments: dict) -> SimpleNamespace:
+        if name == "fixtures":
+            return mcp_result(AVAILABILITY_FIXTURES)
+        return await asyncio.Future()
+
+    model = SimpleNamespace(chat=AsyncMock())
+    session = SimpleNamespace(call_tool=AsyncMock(side_effect=call_tool))
+    agent = FootballAgent(ollama=model, mcp_session=session, tools=TOOLS)
+    with client_for(make_test_app(lambda: agent, turn_timeout=0.05)) as client:
+        response = client.get(f"{FIXTURES}/7/available-players")
+
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "turn_timeout"
+    model.chat.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -522,6 +599,14 @@ class BrowserAgent(StubAgent):
     def __init__(self) -> None:
         super().__init__()
         self.triggered_failures: set[str] = set()
+
+    async def list_fixtures(self) -> list[dict]:
+        return AVAILABILITY_FIXTURES
+
+    async def ask_availability(self, fixture_id: int) -> str:
+        if fixture_id == 6:
+            return "Available players (1):\n\n1. Alex (4.5)"
+        return "Available players (0):\n"
 
     async def ask(self, question: str) -> str:
         if question not in self.triggered_failures:

@@ -35,7 +35,7 @@
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/assets/icons.svg#circle-question-mark"></use></svg>
             Help
           </summary>
-          <p>Use the quick actions to draft a question. Enter sends it, and Shift+Enter adds a line. New chat clears the current conversation and fixture context.</p>
+          <p>Use Available players to look up a fixture, or use the other quick actions to draft a question. Enter sends it, and Shift+Enter adds a line. New chat clears the conversation and fixture context.</p>
         </details>
       </div>
     </aside>
@@ -88,5 +88,20 @@
       </div>
     </main>
   </div>
+  <dialog id="availability-dialog" aria-labelledby="availability-title">
+    <h2 id="availability-title">Available players</h2>
+    <form id="availability-form">
+      <label for="availability-fixture">Fixture</label>
+      <select id="availability-fixture" required disabled>
+        <option value="">Choose a fixture</option>
+      </select>
+      <div class="actions">
+        <button id="show-available" type="submit" disabled>Show available players</button>
+        <button id="close-availability" class="secondary" type="button">Close</button>
+      </div>
+    </form>
+    <p id="availability-status" role="status" aria-atomic="true"></p>
+    <div id="availability-result" aria-live="polite"></div>
+  </dialog>
 </body>
 </html>
