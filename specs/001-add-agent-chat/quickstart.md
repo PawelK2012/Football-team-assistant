@@ -125,7 +125,7 @@ make test
 make lint
 ```
 
-Follow the [PostgreSQL integration test setup](../../README.md#postgresql-integration-tests)
+Follow the [PostgreSQL integration test setup](../../docs/development.md#postgresql-integration-tests)
 to initialize a disposable loopback database and run `make test-integration`
 with an explicit `TEST_DATABASE_URL`.
 The chat HTTP tests should cover access guards, input validation, retry and replay,
