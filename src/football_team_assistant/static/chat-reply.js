@@ -3,6 +3,20 @@ import { icon } from "./shell.js";
 
 const markdown = new MarkdownIt({ html: false, breaks: true });
 markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content);
+const fixtureHeader = /^Fixture: ([^\r\n]+)\r?\nDate: (\d{4}-\d{2}-\d{2})(?:\r?\n){2}/;
+
+function replyForDisplay(text, showPlayerRatings) {
+  if (showPlayerRatings) return text;
+
+  const fixture = fixtureHeader.exec(text);
+  const isSquadReport = fixture && /^Squad A \(\d+ players\)\r?\n/.test(text.slice(fixture[0].length));
+  if (!isSquadReport) return text;
+
+  return text
+    .replace(/^(\d+\. [^\r\n]+) \(\d+(?:\.\d+)?\)( \(GK\))?(?=\r?$)/gm, "$1$2")
+    .replace(/^(?:Average rating|Balance difference): \d+(?:\.\d+)?(?:\r?\n|$)/gm, "")
+    .trimEnd();
+}
 
 const dateLabel = new Intl.DateTimeFormat("en-IE", {
   weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
@@ -95,8 +109,9 @@ function squadCopyAction(text) {
   return action;
 }
 
-export function renderReply(text) {
-  const block = /^Fixture: ([^\r\n]+)\r?\nDate: (\d{4}-\d{2}-\d{2})(?:\r?\n){2}/.exec(text);
+export function renderReply(reply, showPlayerRatings = true) {
+  const text = replyForDisplay(reply, showPlayerRatings);
+  const block = fixtureHeader.exec(text);
   const card = block && fixtureCard(block[2], block[1].trim());
 
   const template = document.createElement("template");

@@ -614,8 +614,9 @@ function availabilityPage() {
 
   function drawFixtureChoices(fixtures) {
     const duplicates = duplicateLabels(fixtures, fixtureLabel);
+    const sortedFixtures = [...fixtures].sort((first, second) => second.date.localeCompare(first.date));
     select.replaceChildren(element("option", { value: "" }, "Select a fixture"));
-    for (const item of fixtures) {
+    for (const item of sortedFixtures) {
       select.append(element("option", { value: item.id }, labelFor(item, fixtureLabel(item), duplicates)));
     }
   }

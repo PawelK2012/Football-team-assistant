@@ -195,6 +195,7 @@ def create_app(
         )
 
     @app.get("/chat")
+    @app.get("/chat/settings")
     async def page() -> FileResponse:
         return FileResponse(STATIC / "index.html")
 

@@ -87,6 +87,26 @@
         </form>
       </div>
     </main>
+    <main class="settings" id="settings" tabindex="-1" hidden>
+      <header class="page-header">
+        <div class="page-heading">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/assets/icons.svg#sliders-horizontal"></use></svg>
+          <h1>Settings</h1>
+        </div>
+      </header>
+      <div class="panel settings-panel">
+        <label class="rating-setting">
+          <span>
+            <strong>Show player ratings in squads</strong>
+            <span class="page-description" id="rating-setting-description">Include ratings, squad averages, and the balance difference when viewing or copying squads.</span>
+          </span>
+          <input class="visually-hidden" id="show-player-ratings" type="checkbox" role="switch"
+            aria-label="Show player ratings in squads" aria-describedby="rating-setting-description" checked>
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
+        <p id="settings-status" role="status" hidden></p>
+      </div>
+    </main>
   </div>
   <dialog id="availability-dialog" aria-labelledby="availability-title">
     <h2 id="availability-title">Available players</h2>

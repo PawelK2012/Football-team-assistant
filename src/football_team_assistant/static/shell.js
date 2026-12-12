@@ -22,6 +22,7 @@ export const pages = {
     label: "Goalkeeper Rotation", icon: "hand", path: "/chat?action=goalkeepers", action: true,
   },
   ratings: { label: "Ratings", icon: "chart-no-axes-column", path: "/admin/players?view=ratings" },
+  settings: { label: "Settings", icon: "sliders-horizontal", path: "/chat/settings" },
 };
 
 export function pageHref(page) {
