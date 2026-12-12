@@ -121,13 +121,13 @@ Cross-check the production defaults of 90 seconds on the server and 95 in the br
 ## Regression checks
 
 ```sh
-uv run --locked pytest -v tests/api tests/test_football_agent.py tests/test_squad_optimizer.py
-uv run --locked ruff check .
-uv run --locked ruff format --check .
+make test
+make lint
 ```
 
-Run `uv run --locked pytest -v` with the repository's isolated
-`football_assistant_test` database initialized, as in `.github/workflows/ci.yml`.
+Follow the [PostgreSQL integration test setup](../../README.md#postgresql-integration-tests)
+to initialize a disposable loopback database and run `make test-integration`
+with an explicit `TEST_DATABASE_URL`.
 The chat HTTP tests should cover access guards, input validation, retry and replay,
 concurrent turns within and across tabs, release during a pending turn, and shutdown cleanup.
 Check exact MCP tool arguments across the fixture follow-up. See the
